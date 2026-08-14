@@ -14,19 +14,8 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/scheduler.dart';
 import 'ad_helper.dart';
 
-void main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  try {
-    await Firebase.initializeApp();
-    await _setupNotifications();
-  } catch (e) {
-    debugPrint('Firebase initialization failed: $e');
-  }
-  try {
-    await AdHelper.initialize();
-  } catch (e) {
-    debugPrint('AdHelper initialization failed: $e');
-  }
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
     statusBarIconBrightness: Brightness.light,
@@ -3602,11 +3591,27 @@ class SplashScreen extends StatefulWidget {
 class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderStateMixin {
   double _progressValue = 0.0;
   Timer? _progressTimer;
+  Future<void>? _initFuture;
 
   @override
   void initState() {
     super.initState();
+    _initFuture = _initializeApp();
     _startLoading();
+  }
+
+  Future<void> _initializeApp() async {
+    try {
+      await Firebase.initializeApp();
+      await _setupNotifications();
+    } catch (e) {
+      debugPrint('Firebase initialization failed: $e');
+    }
+    try {
+      await AdHelper.initialize();
+    } catch (e) {
+      debugPrint('AdHelper initialization failed: $e');
+    }
   }
 
   @override
@@ -3633,17 +3638,26 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
 
       if (currentStep >= steps) {
         timer.cancel();
-        AdHelper.appOpenAdManager.showAdIfAvailable(
-          onComplete: () {
-            _navigateToGame();
-          },
-        );
+        _proceedAfterInit();
       }
     });
   }
 
+  Future<void> _proceedAfterInit() async {
+    if (_initFuture != null) {
+      await _initFuture;
+    }
+    AdHelper.appOpenAdManager.showAdIfAvailable(
+      onComplete: () {
+        _navigateToGame();
+      },
+    );
+  }
+
   Future<void> _navigateToGame() async {
     final user = FirebaseAuth.instance.currentUser;
+    final prefs = await SharedPreferences.getInstance();
+    final hasSeenLogin = prefs.getBool('has_seen_login') ?? false;
     Widget nextScreen = const LoginScreen();
 
     if (user != null) {
@@ -3655,7 +3669,6 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
             .timeout(const Duration(seconds: 4));
         final mobile = doc.data()?['mobile'] as String?;
         if (mobile == null || mobile.trim().isEmpty) {
-          final prefs = await SharedPreferences.getInstance();
           final prompted = prefs.getBool('profile_edit_prompted') ?? false;
           if (!prompted) {
             await prefs.setBool('profile_edit_prompted', true);
@@ -3669,6 +3682,8 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
       } catch (_) {
         nextScreen = const HomeScreen();
       }
+    } else if (hasSeenLogin) {
+      nextScreen = const HomeScreen();
     }
 
     if (!mounted) return;
@@ -3875,6 +3890,13 @@ class _LoginScreenState extends State<LoginScreen> {
         final User? user = userCredential.user;
 
         if (user != null) {
+          try {
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setBool('has_seen_login', true);
+          } catch (e) {
+            debugPrint('Failed to save login persistence: $e');
+          }
+
           // Save or merge user details in Firestore
           await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
             'uid': user.uid,
@@ -3928,7 +3950,14 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  void _navigateToHome() {
+  Future<void> _navigateToHome() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('has_seen_login', true);
+    } catch (e) {
+      debugPrint('Failed to save login persistence: $e');
+    }
+    if (!mounted) return;
     Navigator.of(context).pushReplacement(
       PageRouteBuilder(
         pageBuilder: (context, animation, secondaryAnimation) => const HomeScreen(),
